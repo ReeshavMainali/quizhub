@@ -1,6 +1,5 @@
-from datetime import datetime
 from .extensions import db
-from .models import GameState, Question, ScoreEvent, Round
+from .models import GameState, Question, ScoreEvent, Round, utcnow_naive
 
 
 class GameLogicError(Exception):
@@ -17,10 +16,10 @@ def get_or_create_state(game):
 
 
 def compute_timer_remaining(state):
-    if not state.timer_duration:
+    if state.timer_duration is None:
         return None
     if state.timer_status == "running" and state.timer_started_at:
-        elapsed = (datetime.utcnow() - state.timer_started_at).total_seconds()
+        elapsed = (utcnow_naive() - state.timer_started_at).total_seconds()
         remaining = state.timer_duration - elapsed
         return max(0, round(remaining))
     if state.timer_status == "paused" and state.timer_remaining_at_pause is not None:
@@ -30,14 +29,41 @@ def compute_timer_remaining(state):
 
 def _start_timer(state, duration):
     state.timer_duration = duration
-    state.timer_started_at = datetime.utcnow()
+    state.timer_started_at = utcnow_naive()
     state.timer_status = "running"
     state.timer_remaining_at_pause = None
+
+
+def _release_active_question(state):
+    """Reset any currently active (unresolved) question back to pending."""
+    q = state.current_question
+    if q and q.status == "active":
+        q.status = "pending"
+
+
+def _release_unused_lightning_pool(state):
+    """Return unplayed questions from an interrupted lightning turn back to the pool."""
+    if not state.lightning_turn_number:
+        return
+    unplayed = (
+        Question.query.join(Round)
+        .filter(
+            Round.game_id == state.game_id,
+            Question.used_in_lightning_turn == state.lightning_turn_number,
+            Question.status != "resolved",
+        )
+        .all()
+    )
+    for q in unplayed:
+        q.status = "pending"
+        q.used_in_lightning_turn = None
 
 
 def select_round(game, state, round_obj):
     if round_obj.game_id != game.id:
         raise GameLogicError("That round does not belong to this game.")
+    _release_active_question(state)
+    _release_unused_lightning_pool(state)
     state.current_round_id = round_obj.id
     state.current_question_id = None
     state.current_turn_team_id = None
@@ -45,6 +71,7 @@ def select_round(game, state, round_obj):
     state.timer_status = "stopped"
     state.timer_started_at = None
     state.timer_duration = None
+    state.timer_remaining_at_pause = None
     state.lightning_team_id = None
     state.lightning_correct = 0
     state.lightning_total = 0
@@ -53,8 +80,12 @@ def select_round(game, state, round_obj):
 
 
 def start_question(game, state, question):
+    if question.round.game_id != game.id:
+        raise GameLogicError("That question does not belong to this game.")
     if question.status == "resolved":
         raise GameLogicError("That question has already been played.")
+    if state.current_question_id != question.id:
+        _release_active_question(state)
     round_obj = question.round
     _start_timer(state, round_obj.effective_timer())
     state.current_question_id = question.id
@@ -85,8 +116,9 @@ def pause_timer(state):
 
 def resume_timer(state):
     if state.timer_status == "paused":
-        state.timer_duration = state.timer_remaining_at_pause or state.timer_duration
-        state.timer_started_at = datetime.utcnow()
+        if state.timer_remaining_at_pause is not None:
+            state.timer_duration = state.timer_remaining_at_pause
+        state.timer_started_at = utcnow_naive()
         state.timer_status = "running"
         state.timer_remaining_at_pause = None
         db.session.commit()
@@ -94,14 +126,14 @@ def resume_timer(state):
 
 def restart_timer(state):
     round_obj = state.current_round
-    if round_obj:
+    if round_obj and state.question_phase == "active":
         _start_timer(state, round_obj.effective_timer())
         db.session.commit()
 
 
 def mark_correct(game, state, team):
     question = state.current_question
-    if not question:
+    if not question or state.question_phase != "active" or question.status == "resolved":
         raise GameLogicError("No active question to score.")
     team.score += question.points
     question.status = "resolved"
@@ -117,7 +149,7 @@ def mark_correct(game, state, team):
 
 def pass_question(game, state, target_team):
     question = state.current_question
-    if not question:
+    if not question or state.question_phase != "active" or question.status == "resolved":
         raise GameLogicError("No active question to pass.")
     state.current_turn_team_id = target_team.id
     restart_timer(state)
@@ -132,7 +164,7 @@ def pass_question(game, state, target_team):
 
 def reveal_answer(game, state):
     question = state.current_question
-    if not question:
+    if not question or state.question_phase != "active" or question.status == "resolved":
         raise GameLogicError("No active question to reveal.")
     question.status = "resolved"
     state.question_phase = "revealed"
@@ -150,6 +182,10 @@ def reveal_answer(game, state):
 def start_lightning_turn(game, state, round_obj, team, count):
     if round_obj.type != "lightning":
         raise GameLogicError("That round is not a lightning round.")
+    if count < 1:
+        raise GameLogicError("Lightning turn must include at least 1 question.")
+    _release_active_question(state)
+    _release_unused_lightning_pool(state)
     pool = (
         Question.query.filter_by(round_id=round_obj.id, status="pending")
         .filter(Question.used_in_lightning_turn.is_(None))
@@ -180,9 +216,16 @@ def start_lightning_turn(game, state, round_obj, team, count):
 
 def lightning_mark(game, state, correct):
     question = state.current_question
-    if not question or question.used_in_lightning_turn != state.lightning_turn_number:
+    if (
+        not question
+        or state.question_phase != "active"
+        or question.status == "resolved"
+        or question.used_in_lightning_turn != state.lightning_turn_number
+    ):
         raise GameLogicError("No active lightning question to mark.")
     team = state.lightning_team
+    if not team:
+        raise GameLogicError("Lightning team is missing.")
     question.status = "resolved"
 
     if correct:
@@ -236,21 +279,58 @@ def undo_last_action(game, state):
     last.reversed = True
     if last.team_id and last.points:
         team = last.team
-        team.score = max(0, team.score - last.points)
+        if team:
+            team.score = max(0, team.score - last.points)
 
     if last.question_id:
         q = Question.query.get(last.question_id)
         if q:
-            q.status = "pending"
-            if last.event_type == "lightning_correct":
-                state.lightning_correct = max(0, state.lightning_correct - 1)
-                state.lightning_points_earned = max(0, state.lightning_points_earned - last.points)
-            if last.event_type in ("lightning_correct", "lightning_incorrect"):
-                state.current_round_id = q.round_id
-                state.lightning_team_id = last.team_id or state.lightning_team_id
-                state.current_turn_team_id = state.lightning_team_id
+            if state.current_question_id != q.id:
+                _release_active_question(state)
+            q.status = "active"
+            state.current_round_id = q.round_id
             state.current_question_id = q.id
             state.question_phase = "active"
+
+            if last.event_type == "pass":
+                prev_pass = (
+                    ScoreEvent.query.filter_by(
+                        game_id=game.id,
+                        question_id=q.id,
+                        event_type="pass",
+                        reversed=False,
+                    )
+                    .order_by(ScoreEvent.id.desc())
+                    .first()
+                )
+                state.current_turn_team_id = prev_pass.team_id if prev_pass else None
+            elif last.event_type in ("lightning_correct", "lightning_incorrect"):
+                if q.used_in_lightning_turn:
+                    state.lightning_turn_number = q.used_in_lightning_turn
+                    turn_qs = Question.query.filter_by(
+                        round_id=q.round_id,
+                        used_in_lightning_turn=q.used_in_lightning_turn,
+                    ).all()
+                    state.lightning_total = len(turn_qs)
+                    turn_q_ids = [tq.id for tq in turn_qs]
+                    turn_correct_events = (
+                        ScoreEvent.query.filter(
+                            ScoreEvent.game_id == game.id,
+                            ScoreEvent.question_id.in_(turn_q_ids),
+                            ScoreEvent.event_type == "lightning_correct",
+                            ScoreEvent.reversed.is_(False),
+                        ).all()
+                        if turn_q_ids
+                        else []
+                    )
+                    state.lightning_correct = len(turn_correct_events)
+                    state.lightning_points_earned = sum(e.points for e in turn_correct_events)
+                elif last.event_type == "lightning_correct":
+                    state.lightning_correct = max(0, state.lightning_correct - 1)
+                    state.lightning_points_earned = max(0, state.lightning_points_earned - last.points)
+                state.lightning_team_id = last.team_id or state.lightning_team_id
+                state.current_turn_team_id = state.lightning_team_id
+
             _start_timer(state, q.round.effective_timer())
 
     db.session.commit()

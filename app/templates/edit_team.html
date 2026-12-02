@@ -12,6 +12,7 @@
   </div>
 
   <form method="POST" action="{{ url_for('main.edit_team', game_id=game.id, team_id=team.id) }}" class="space-y-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div>
       <label class="label" for="name">Team name</label>
       <input class="input" type="text" id="name" name="name" value="{{ team.name }}" required>

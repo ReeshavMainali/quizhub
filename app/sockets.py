@@ -20,7 +20,17 @@ def broadcast_state(game):
     socketio.emit("state_update", display_payload, room=display_room)
 
 
+def _payload(data):
+    return data if isinstance(data, dict) else {}
+
+
 def _game_or_error(game_id):
+    if not isinstance(game_id, int):
+        try:
+            game_id = int(game_id)
+        except (TypeError, ValueError):
+            emit("action_error", {"message": "Invalid game ID."})
+            return None
     game = Game.query.get(game_id)
     if not game:
         emit("action_error", {"message": "Game not found."})
@@ -30,21 +40,23 @@ def _game_or_error(game_id):
 
 @socketio.on("join")
 def on_join(data):
-    game_id = data.get("game_id")
+    data = _payload(data)
     role = data.get("role")
     if role not in ("host", "display"):
         return
-    room = f"game_{game_id}_{role}"
+    game = _game_or_error(data.get("game_id"))
+    if not game:
+        return
+    room = f"game_{game.id}_{role}"
     join_room(room)
-    game = Game.query.get(game_id)
-    if game:
-        state = game_logic.get_or_create_state(game)
-        include_answer = role == "host" or state.question_phase == "revealed"
-        emit("state_update", game_logic.serialize_state(game, state, include_answer=include_answer))
+    state = game_logic.get_or_create_state(game)
+    include_answer = role == "host" or state.question_phase == "revealed"
+    emit("state_update", game_logic.serialize_state(game, state, include_answer=include_answer))
 
 
 @socketio.on("select_round")
 def on_select_round(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -53,12 +65,17 @@ def on_select_round(data):
         emit("action_error", {"message": "Round not found."})
         return
     state = game_logic.get_or_create_state(game)
-    game_logic.select_round(game, state, round_obj)
+    try:
+        game_logic.select_round(game, state, round_obj)
+    except game_logic.GameLogicError as e:
+        emit("action_error", {"message": str(e)})
+        return
     broadcast_state(game)
 
 
 @socketio.on("start_question")
 def on_start_question(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -79,6 +96,7 @@ def on_start_question(data):
 
 @socketio.on("pause_timer")
 def on_pause_timer(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -89,6 +107,7 @@ def on_pause_timer(data):
 
 @socketio.on("resume_timer")
 def on_resume_timer(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -99,6 +118,7 @@ def on_resume_timer(data):
 
 @socketio.on("restart_timer")
 def on_restart_timer(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -109,6 +129,7 @@ def on_restart_timer(data):
 
 @socketio.on("mark_correct")
 def on_mark_correct(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -127,6 +148,7 @@ def on_mark_correct(data):
 
 @socketio.on("pass_question")
 def on_pass_question(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -145,6 +167,7 @@ def on_pass_question(data):
 
 @socketio.on("reveal_answer")
 def on_reveal_answer(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -159,6 +182,7 @@ def on_reveal_answer(data):
 
 @socketio.on("next_question")
 def on_next_question(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -170,12 +194,19 @@ def on_next_question(data):
     if round_obj.type == "lightning":
         nxt = game_logic.next_pending_question(round_obj)
         if not nxt:
+            game_logic._release_active_question(state)
             state.question_phase = "round_complete"
             state.current_question_id = None
+            state.timer_status = "stopped"
             db.session.commit()
         else:
-            game_logic.start_question(game, state, nxt)
+            try:
+                game_logic.start_question(game, state, nxt)
+            except game_logic.GameLogicError as e:
+                emit("action_error", {"message": str(e)})
+                return
     else:
+        game_logic._release_active_question(state)
         state.current_question_id = None
         state.current_turn_team_id = None
         state.question_phase = "idle"
@@ -189,18 +220,30 @@ def on_next_question(data):
 
 @socketio.on("start_lightning_turn")
 def on_start_lightning_turn(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
     round_obj = Round.query.filter_by(id=data.get("round_id"), game_id=game.id).first()
     team = Team.query.filter_by(id=data.get("team_id"), game_id=game.id).first()
-    count = data.get("count") or (round_obj.lightning_turn_size if round_obj else 6)
     if not round_obj or not team:
         emit("action_error", {"message": "Round or team not found."})
         return
+    raw_count = data.get("count")
+    if raw_count is None or raw_count == "":
+        count = round_obj.lightning_turn_size
+    else:
+        try:
+            count = int(raw_count)
+        except (TypeError, ValueError):
+            emit("action_error", {"message": "Question count must be a whole number."})
+            return
+    if count < 1 or count > 50:
+        emit("action_error", {"message": "Question count must be between 1 and 50."})
+        return
     state = game_logic.get_or_create_state(game)
     try:
-        game_logic.start_lightning_turn(game, state, round_obj, team, int(count))
+        game_logic.start_lightning_turn(game, state, round_obj, team, count)
     except game_logic.GameLogicError as e:
         emit("action_error", {"message": str(e)})
         return
@@ -209,6 +252,7 @@ def on_start_lightning_turn(data):
 
 @socketio.on("lightning_mark")
 def on_lightning_mark(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -223,13 +267,17 @@ def on_lightning_mark(data):
 
 @socketio.on("play_audio")
 def on_play_audio(data):
-    game_id = data.get("game_id")
-    _, display_room = _rooms(game_id)
+    data = _payload(data)
+    game = _game_or_error(data.get("game_id"))
+    if not game:
+        return
+    _, display_room = _rooms(game.id)
     emit("audio_play", {}, room=display_room)
 
 
 @socketio.on("undo")
 def on_undo(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
@@ -243,11 +291,18 @@ def on_undo(data):
 
 @socketio.on("end_game")
 def on_end_game(data):
+    data = _payload(data)
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
+    state = game_logic.get_or_create_state(game)
+    game_logic._release_active_question(state)
+    state.timer_status = "stopped"
+    state.current_question_id = None
+    state.question_phase = "idle"
     game.status = "completed"
     db.session.commit()
+    broadcast_state(game)
     host_room, display_room = _rooms(game.id)
     teams_sorted = sorted(game.teams, key=lambda t: t.score, reverse=True)
     payload = {"teams": [t.to_dict() for t in teams_sorted]}

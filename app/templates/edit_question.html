@@ -6,6 +6,7 @@
   <h1 class="text-2xl font-display font-semibold mb-4">Edit question — {{ round.name }}</h1>
 
   <form method="POST" action="{{ url_for('main.edit_question', game_id=game.id, question_id=question.id) }}" enctype="multipart/form-data" class="grid sm:grid-cols-2 gap-3">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="sm:col-span-2">
       <label class="label">Question</label>
       <textarea class="input" name="text" rows="3" required>{{ question.text }}</textarea>

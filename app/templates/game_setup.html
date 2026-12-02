@@ -11,9 +11,11 @@
     <a href="{{ url_for('main.edit_game', game_id=game.id) }}" class="btn-secondary">Edit game</a>
     <form method="POST" action="{{ url_for('main.delete_game', game_id=game.id) }}"
           onsubmit="return confirm('Delete this game and everything in it? This can\'t be undone.');">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="btn-secondary text-danger">Delete game</button>
     </form>
     <form method="POST" action="{{ url_for('main.start_game', game_id=game.id) }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <button type="submit" class="btn-primary">
         Start game
         <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M5 3l14 9-14 9V3z"/></svg>
@@ -39,6 +41,7 @@
             <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15.232 5.232l3.536 3.536M9 11l6-6 3 3-6 6H9v-3z"/></svg>
           </a>
           <form method="POST" action="{{ url_for('main.delete_team', game_id=game.id, team_id=team.id) }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <button type="submit" class="text-muted hover:text-danger" aria-label="Remove team">
               <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
             </button>
@@ -52,6 +55,7 @@
     {% endif %}
 
     <form method="POST" action="{{ url_for('main.add_team', game_id=game.id) }}" class="space-y-3 border-t border-border pt-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div>
         <label class="label" for="team-name">Team name</label>
         <input class="input" type="text" name="name" id="team-name" placeholder="e.g. Team Falcon" required>
@@ -78,6 +82,7 @@
     <p class="text-sm text-muted mb-4">Upload a CSV to bulk-create rounds and questions.</p>
 
     <form method="POST" action="{{ url_for('main.import_csv', game_id=game.id) }}" enctype="multipart/form-data" class="space-y-3 mb-4">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input class="input" type="file" name="csv_file" accept=".csv" required>
       <button type="submit" class="btn-secondary w-full">Import CSV</button>
     </form>
@@ -100,6 +105,7 @@
     <div class="card p-5">
       <h2 class="font-display font-semibold mb-4">Add a round</h2>
       <form method="POST" action="{{ url_for('main.add_round', game_id=game.id) }}" class="grid sm:grid-cols-4 gap-3 items-end">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <div class="sm:col-span-2">
           <label class="label" for="round-name">Round name</label>
           <input class="input" type="text" name="name" id="round-name" placeholder="e.g. Science &amp; Nature" required>
@@ -127,9 +133,35 @@
     </div>
 
     {% for round in game.rounds|sort(attribute='order') %}
-    <details class="card overflow-hidden" {{ 'open' if loop.first }}>
-      <summary class="cursor-pointer select-none px-5 py-4 flex items-center justify-between gap-3 list-none">
-        <div class="flex items-center gap-3 min-w-0">
+    <div class="card overflow-hidden relative">
+      <div class="flex items-center gap-1 shrink-0" style="position:absolute;right:1.25rem;top:0.875rem;z-index:1">
+        <form method="POST" action="{{ url_for('main.move_round', game_id=game.id, round_id=round.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="direction" value="up">
+          <button class="btn-secondary !p-2" aria-label="Move round up">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
+          </button>
+        </form>
+        <form method="POST" action="{{ url_for('main.move_round', game_id=game.id, round_id=round.id) }}">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <input type="hidden" name="direction" value="down">
+          <button class="btn-secondary !p-2" aria-label="Move round down">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
+          </button>
+        </form>
+        <a href="{{ url_for('main.edit_round', game_id=game.id, round_id=round.id) }}" class="btn-secondary !p-2" aria-label="Edit round">
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15.232 5.232l3.536 3.536M9 11l6-6 3 3-6 6H9v-3z"/></svg>
+        </a>
+        <form method="POST" action="{{ url_for('main.delete_round', game_id=game.id, round_id=round.id) }}"
+              onsubmit="return confirm('Delete this round and its questions?');">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button class="btn-secondary !p-2 text-danger" aria-label="Delete round">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0l-1 14a2 2 0 01-2 2H7a2 2 0 01-2-2L4 6"/></svg>
+          </button>
+        </form>
+      </div>
+      <details {{ 'open' if loop.first }}>
+        <summary class="cursor-pointer select-none px-5 py-4 flex items-center gap-3 list-none" style="padding-right:11rem">
           <span class="badge shrink-0
             {{ 'bg-lightning/10 border-lightning/30 text-lightning' if round.type == 'lightning' else
                'bg-accent/10 border-accent/30 text-accent' if round.type == 'av' else
@@ -138,31 +170,7 @@
           </span>
           <h3 class="font-display font-semibold truncate">{{ round.name }}</h3>
           <span class="text-xs text-muted shrink-0">{{ round.questions|length }} question{{ 's' if round.questions|length != 1 }} · {{ round.effective_timer() }}s</span>
-        </div>
-        <div class="flex items-center gap-1 shrink-0">
-          <form method="POST" action="{{ url_for('main.move_round', game_id=game.id, round_id=round.id) }}">
-            <input type="hidden" name="direction" value="up">
-            <button class="btn-secondary !p-2" aria-label="Move round up">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 19V5M5 12l7-7 7 7"/></svg>
-            </button>
-          </form>
-          <form method="POST" action="{{ url_for('main.move_round', game_id=game.id, round_id=round.id) }}">
-            <input type="hidden" name="direction" value="down">
-            <button class="btn-secondary !p-2" aria-label="Move round down">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 5v14M5 12l7 7 7-7"/></svg>
-            </button>
-          </form>
-          <a href="{{ url_for('main.edit_round', game_id=game.id, round_id=round.id) }}" class="btn-secondary !p-2" aria-label="Edit round">
-            <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15.232 5.232l3.536 3.536M9 11l6-6 3 3-6 6H9v-3z"/></svg>
-          </a>
-          <form method="POST" action="{{ url_for('main.delete_round', game_id=game.id, round_id=round.id) }}"
-                onsubmit="return confirm('Delete this round and its questions?');">
-            <button class="btn-secondary !p-2 text-danger" aria-label="Delete round">
-              <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M8 6V4a2 2 0 012-2h4a2 2 0 012 2v2m3 0l-1 14a2 2 0 01-2 2H7a2 2 0 01-2-2L4 6"/></svg>
-            </button>
-          </form>
-        </div>
-      </summary>
+        </summary>
 
       <div class="border-t border-border px-5 py-4 space-y-4">
         {% if round.questions %}
@@ -188,15 +196,18 @@
                 <td class="py-2 pr-3 text-muted">
                   {% if q.image_filename %}🖼{% endif %}{% if q.audio_filename %}🔊{% endif %}{% if not q.image_filename and not q.audio_filename %}—{% endif %}
                 </td>
-                <td class="py-2 text-right flex items-center justify-end gap-2">
-                  <a href="{{ url_for('main.edit_question', game_id=game.id, question_id=q.id) }}" class="text-muted hover:text-primary" aria-label="Edit question">
-                    <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15.232 5.232l3.536 3.536M9 11l6-6 3 3-6 6H9v-3z"/></svg>
-                  </a>
-                  <form method="POST" action="{{ url_for('main.delete_question', game_id=game.id, question_id=q.id) }}">
-                    <button class="text-muted hover:text-danger" aria-label="Delete question">
-                      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
-                    </button>
-                  </form>
+                <td class="py-2 text-right">
+                  <div class="flex items-center justify-end gap-2">
+                    <a href="{{ url_for('main.edit_question', game_id=game.id, question_id=q.id) }}" class="text-muted hover:text-primary" aria-label="Edit question">
+                      <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M15.232 5.232l3.536 3.536M9 11l6-6 3 3-6 6H9v-3z"/></svg>
+                    </a>
+                    <form method="POST" action="{{ url_for('main.delete_question', game_id=game.id, question_id=q.id) }}">
+                      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                      <button class="text-muted hover:text-danger" aria-label="Delete question">
+                        <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>
+                      </button>
+                    </form>
+                  </div>
                 </td>
               </tr>
               {% endfor %}
@@ -211,6 +222,7 @@
           <summary class="cursor-pointer text-sm text-primary hover:underline list-none">+ Add a question manually</summary>
           <form method="POST" action="{{ url_for('main.add_question', game_id=game.id, round_id=round.id) }}"
                 enctype="multipart/form-data" class="mt-3 grid sm:grid-cols-2 gap-3">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
             <div class="sm:col-span-2">
               <label class="label">Question</label>
               <textarea class="input" name="text" rows="2" required></textarea>
@@ -257,7 +269,8 @@
           </form>
         </details>
       </div>
-    </details>
+      </details>
+    </div>
     {% endfor %}
   </section>
 </div>

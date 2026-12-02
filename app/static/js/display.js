@@ -20,7 +20,23 @@
     return d.innerHTML;
   }
 
+  function setAudioIndicator(playing) {
+    const indicator = document.getElementById("audio-indicator");
+    if (!indicator) return;
+    indicator.querySelectorAll(".eq-bar").forEach((bar) => {
+      bar.style.animationPlayState = playing ? "running" : "paused";
+      bar.style.opacity = playing ? "1" : "0.3";
+    });
+  }
+
+  audioEl.addEventListener("playing", () => setAudioIndicator(true));
+  audioEl.addEventListener("pause", () => setAudioIndicator(false));
+  audioEl.addEventListener("ended", () => setAudioIndicator(false));
+
   // ------------------------------------------------------- unlock overlay
+
+  const SILENT_WAV =
+    "data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA";
 
   startOverlay.addEventListener("click", () => {
     startOverlay.classList.add("hidden");
@@ -28,8 +44,10 @@
     // Prime the audio element inside this user-gesture so later programmatic
     // play() calls (triggered by the host, not a click here) are allowed.
     audioEl.muted = true;
+    audioEl.src = SILENT_WAV;
     audioEl.play().catch(() => {}).finally(() => {
       audioEl.pause();
+      audioEl.removeAttribute("src");
       audioEl.muted = false;
     });
   });
@@ -78,8 +96,8 @@
     }
   });
 
-  socket.on("game_ended", (payload) => {
-    document.getElementById("final-standings").innerHTML = payload.teams
+  function showFinalResults(teams) {
+    document.getElementById("final-standings").innerHTML = (teams || [])
       .map(
         (t, i) => `
         <div class="flex items-center justify-between rounded-2xl border px-6 py-4 animate-fade-up
@@ -87,7 +105,7 @@
           style="animation-delay:${i * 90}ms">
           <span class="flex items-center gap-4">
             <span class="font-display text-2xl w-8 ${i === 0 ? "text-lightning" : "text-muted"}">${i + 1}</span>
-            <span class="w-4 h-4 rounded-full" style="background:${t.color}"></span>
+            <span class="w-4 h-4 rounded-full" style="background:${esc(t.color)}"></span>
             <span class="font-display text-2xl">${esc(t.name)}</span>
           </span>
           <span class="font-display text-3xl font-semibold">${t.score}</span>
@@ -95,6 +113,10 @@
       )
       .join("");
     finalOverlay.classList.remove("hidden");
+  }
+
+  socket.on("game_ended", (payload) => {
+    showFinalResults(payload && payload.teams);
   });
 
   // -------------------------------------------------------------- render
@@ -104,6 +126,11 @@
     renderStepper();
     renderStage();
     renderScoreboard();
+    if (state.status === "completed") {
+      showFinalResults(state.teams);
+    } else {
+      finalOverlay.classList.add("hidden");
+    }
   }
 
   function renderStepper() {
@@ -127,7 +154,7 @@
         <div class="flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 ${
           grew ? "animate-pulse-score" : ""
         }">
-          <span class="w-3 h-3 rounded-full" style="background:${t.color}"></span>
+          <span class="w-3 h-3 rounded-full" style="background:${esc(t.color)}"></span>
           <span class="font-medium text-sm">${esc(t.name)}</span>
           <span class="font-display font-semibold text-sm ml-1">${t.score}</span>
         </div>`;
@@ -170,6 +197,10 @@
   }
 
   function renderStage() {
+    if (ring) {
+      ring.stop();
+      ring = null;
+    }
     if (!state.round) {
       stageEl.innerHTML = `<p class="font-display text-3xl text-muted">Get ready…</p>`;
       return;
@@ -192,10 +223,11 @@
 
     if (state.round.type === "lightning" && (phase === "lightning_turn_complete")) {
       const l = state.lightning;
+      const lTeam = l && l.team ? l.team : { name: "Team", color: "rgb(var(--color-primary))" };
       stageEl.innerHTML = l
         ? `
         <p class="text-sm uppercase tracking-widest text-lightning mb-3">⚡ Turn complete</p>
-        <p class="font-display text-3xl mb-2" style="color:${l.team.color}">${esc(l.team.name)}</p>
+        <p class="font-display text-3xl mb-2" style="color:${esc(lTeam.color)}">${esc(lTeam.name)}</p>
         <p class="font-display text-6xl font-semibold mb-2">${l.correct} / ${l.total}</p>
         <p class="text-muted">+${l.points_earned} points</p>`
         : `<p class="font-display text-3xl text-muted">Ready for the next turn</p>`;
@@ -235,16 +267,22 @@
           <p class="text-xs uppercase tracking-widest text-success mb-1">Answer</p>
           <p class="font-display text-3xl font-semibold">${esc(q.answer)}</p>
         </div>`;
+      setAudioIndicator(!audioEl.paused && !audioEl.ended);
       return;
     }
 
     // active
+    const lightningTeam =
+      state.lightning && state.lightning.team
+        ? state.lightning.team
+        : { name: "Team", color: "rgb(var(--color-primary))" };
+    const passedTeam = state.teams.find((t) => t.id === state.current_turn_team_id) || {};
     const turnBanner =
       state.round.type === "lightning" && state.lightning
-        ? `<p class="text-sm uppercase tracking-widest text-lightning mb-1">⚡ Lightning — <span style="color:${state.lightning.team.color}">${esc(state.lightning.team.name)}</span></p>
+        ? `<p class="text-sm uppercase tracking-widest text-lightning mb-1">⚡ Lightning — <span style="color:${esc(lightningTeam.color)}">${esc(lightningTeam.name)}</span></p>
            <p class="text-xs text-muted mb-4">${state.lightning.correct} / ${state.lightning.total} so far</p>`
         : state.current_turn_team_id
-        ? `<p class="text-sm text-muted mb-4">Passed to <span class="font-medium" style="color:${(state.teams.find((t) => t.id === state.current_turn_team_id) || {}).color}">${esc((state.teams.find((t) => t.id === state.current_turn_team_id) || {}).name || "")}</span></p>`
+        ? `<p class="text-sm text-muted mb-4">Passed to <span class="font-medium" style="color:${esc(passedTeam.color || "")}">${esc(passedTeam.name || "")}</span></p>`
         : "";
 
     stageEl.innerHTML = `
@@ -255,6 +293,7 @@
       ${choices}
     `;
 
+    setAudioIndicator(!audioEl.paused && !audioEl.ended);
     ring = new TimerRing(document.getElementById("ring-main"), document.getElementById("ring-main-label"), 100);
     if (state.timer && state.timer.duration) {
       ring.set(state.timer.duration, state.timer.remaining, state.timer.status);

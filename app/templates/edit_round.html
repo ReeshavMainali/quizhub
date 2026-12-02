@@ -12,6 +12,7 @@
   </div>
 
   <form method="POST" action="{{ url_for('main.edit_round', game_id=game.id, round_id=round.id) }}" class="grid sm:grid-cols-4 gap-3 items-end">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="sm:col-span-2">
       <label class="label" for="name">Round name</label>
       <input class="input" type="text" id="name" name="name" value="{{ round.name }}" required>

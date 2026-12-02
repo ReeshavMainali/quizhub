@@ -25,13 +25,16 @@ def parse_and_import(game, file_stream):
     """
     raw = file_stream.read()
     if isinstance(raw, bytes):
-        raw = raw.decode("utf-8-sig")
+        try:
+            raw = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            raise CsvImportError("The CSV file must be UTF-8 encoded text.")
     reader = csv.DictReader(io.StringIO(raw))
 
     if reader.fieldnames is None:
         raise CsvImportError("The CSV file appears to be empty.")
 
-    header = {h.strip().lower() for h in reader.fieldnames}
+    header = {h.strip().lower() for h in reader.fieldnames if h}
     missing = REQUIRED_COLUMNS - header
     if missing:
         raise CsvImportError(
@@ -41,11 +44,25 @@ def parse_and_import(game, file_stream):
 
     rounds_by_name = {r.name.strip().lower(): r for r in game.rounds}
     next_round_order = (max((r.order for r in game.rounds), default=-1)) + 1
+    next_q_order_by_round = {
+        r.id: max((q.order for q in r.questions), default=-1) + 1 for r in game.rounds
+    }
     questions_created = 0
     rounds_created = 0
 
-    for line_num, row in enumerate(reader, start=2):
-        row = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
+    try:
+        rows_iter = list(enumerate(reader, start=2))
+    except csv.Error as e:
+        raise CsvImportError(f"Invalid CSV format: {e}")
+
+    for line_num, raw_row in rows_iter:
+        if None in raw_row:
+            raise CsvImportError(
+                f"Row {line_num}: has more columns than the header (check for unquoted commas)."
+            )
+        row = {(k or "").strip().lower(): (v or "").strip() for k, v in raw_row.items()}
+        if all(not v for v in row.values()):
+            continue
 
         round_name = row.get("round_name")
         round_type = row.get("round_type", "normal").lower()
@@ -74,6 +91,7 @@ def parse_and_import(game, file_stream):
             db.session.add(new_round)
             db.session.flush()  # assign id
             rounds_by_name[key] = new_round
+            next_q_order_by_round[new_round.id] = 0
             rounds_created += 1
 
         target_round = rounds_by_name[key]
@@ -86,8 +104,11 @@ def parse_and_import(game, file_stream):
             points = int(row["points"]) if row.get("points") else 10
         except ValueError:
             raise CsvImportError(f"Row {line_num}: points must be a whole number.")
+        if points < 1:
+            raise CsvImportError(f"Row {line_num}: points must be at least 1.")
 
-        next_q_order = len(target_round.questions)
+        next_q_order = next_q_order_by_round[target_round.id]
+        next_q_order_by_round[target_round.id] = next_q_order + 1
         question = Question(
             round_id=target_round.id,
             text=question_text,
@@ -98,6 +119,9 @@ def parse_and_import(game, file_stream):
         )
         target_round.questions.append(question)
         questions_created += 1
+
+    if questions_created == 0:
+        raise CsvImportError("The CSV file does not contain any question rows.")
 
     db.session.commit()
     return {"rounds_created": rounds_created, "questions_created": questions_created}

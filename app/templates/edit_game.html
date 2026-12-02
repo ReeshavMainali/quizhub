@@ -12,6 +12,7 @@
   </div>
 
   <form method="POST" action="{{ url_for('main.update_game', game_id=game.id) }}" class="space-y-4">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div>
       <label class="label" for="name">Game name</label>
       <input class="input" type="text" id="name" name="name" value="{{ game.name }}" required>

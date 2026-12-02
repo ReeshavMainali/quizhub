@@ -58,15 +58,15 @@
 
   socket.on("action_error", (payload) => showToast(payload.message, "error"));
 
-  socket.on("game_ended", (payload) => {
+  function showFinalResults(teams) {
     const standings = document.getElementById("final-standings");
-    standings.innerHTML = payload.teams
+    standings.innerHTML = (teams || [])
       .map(
         (t, i) => `
         <li class="flex items-center justify-between rounded-lg border border-border px-3 py-2">
           <span class="flex items-center gap-2">
             <span class="text-muted text-xs w-4">${i + 1}</span>
-            <span class="w-3 h-3 rounded-full" style="background:${t.color}"></span>
+            <span class="w-3 h-3 rounded-full" style="background:${esc(t.color)}"></span>
             <span class="font-medium">${esc(t.name)}</span>
           </span>
           <span class="font-display font-semibold">${t.score}</span>
@@ -74,6 +74,10 @@
       )
       .join("");
     finalOverlay.classList.remove("hidden");
+  }
+
+  socket.on("game_ended", (payload) => {
+    showFinalResults(payload && payload.teams);
   });
 
   // ------------------------------------------------------------- actions
@@ -102,6 +106,11 @@
     renderStage();
     renderQuestionList();
     renderScoreboard();
+    if (state.status === "completed") {
+      showFinalResults(state.teams);
+    } else {
+      finalOverlay.classList.add("hidden");
+    }
   }
 
   function renderRoundTabs() {
@@ -120,7 +129,7 @@
           state.current_turn_team_id === t.id ? "border-primary" : "border-border"
         }">
           <span class="flex items-center gap-2 text-sm font-medium">
-            <span class="w-2.5 h-2.5 rounded-full" style="background:${t.color}"></span>
+            <span class="w-2.5 h-2.5 rounded-full" style="background:${esc(t.color)}"></span>
             ${esc(t.name)}
           </span>
           <span class="font-display font-semibold">${t.score}</span>
@@ -176,6 +185,10 @@
   }
 
   function renderStage() {
+    if (ring) {
+      ring.stop();
+      ring = null;
+    }
     if (!state.round) {
       stageEl.innerHTML = `<div class="m-auto text-center text-muted py-10">
         <p class="font-display text-lg mb-1">No round selected</p>
@@ -293,14 +306,14 @@
             ${state.teams
               .map(
                 (t) => `<button data-action="mark_correct" data-team-id="${t.id}"
-                  class="btn-secondary border-2" style="border-color:${t.color}">${esc(t.name)}</button>`
+                  class="btn-secondary border-2" style="border-color:${esc(t.color)}">${esc(t.name)}</button>`
               )
               .join("")}
           </div>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <select id="pass-target" class="input !w-auto">${teamPassOptions(state.teams)}</select>
-          <button data-action="pass_question" class="btn-secondary">Pass to team</button>
+          <select id="pass-target" class="input !w-auto" ${state.teams.length ? "" : "disabled"}>${teamPassOptions(state.teams)}</select>
+          <button data-action="pass_question" class="btn-secondary" ${state.teams.length ? "" : "disabled"}>Pass to team</button>
           <button data-action="reveal_answer" class="btn-danger ml-auto">Reveal (no score)</button>
         </div>
       </div>
@@ -311,11 +324,12 @@
     const phase = state.phase;
     const lightning = state.lightning;
     const turnSize = state.round.lightning_turn_size;
+    const lTeam = lightning && lightning.team ? lightning.team : { name: "Team", color: "rgb(var(--color-primary))" };
 
     const summary = lightning
       ? `<div class="rounded-lg bg-lightning/10 border border-lightning/30 px-4 py-3 mb-4 flex items-center justify-between">
           <span class="text-sm">
-            <span class="font-medium" style="color:${lightning.team.color}">${esc(lightning.team.name)}</span>
+            <span class="font-medium" style="color:${esc(lTeam.color)}">${esc(lTeam.name)}</span>
             — ${lightning.correct}/${lightning.total} correct, ${lightning.points_earned} pts this turn
           </span>
         </div>`
@@ -329,13 +343,13 @@
           <div class="space-y-3 text-left">
             <div>
               <label class="label">Team</label>
-              <select id="lightning-team" class="input">${teamPassOptions(state.teams)}</select>
+              <select id="lightning-team" class="input" ${state.teams.length ? "" : "disabled"}>${teamPassOptions(state.teams)}</select>
             </div>
             <div>
               <label class="label">Questions this turn</label>
               <input id="lightning-count" type="number" class="input" min="1" max="20" value="${turnSize}">
             </div>
-            <button data-action="start_lightning_turn" class="btn-lightning w-full">Start turn ⚡</button>
+            <button data-action="start_lightning_turn" class="btn-lightning w-full" ${state.teams.length ? "" : "disabled"}>Start turn ⚡</button>
           </div>
         </div>
       `;
@@ -402,11 +416,21 @@
         } else if (action === "restart_timer") {
           socket.emit("restart_timer", { game_id: gameId });
         } else if (action === "start_lightning_turn") {
+          const teamId = Number(document.getElementById("lightning-team").value);
+          const count = Number(document.getElementById("lightning-count").value);
+          if (!teamId) {
+            showToast("Add a team before starting a turn.", "error");
+            return;
+          }
+          if (!Number.isInteger(count) || count < 1) {
+            showToast("Enter a valid question count (at least 1).", "error");
+            return;
+          }
           socket.emit("start_lightning_turn", {
             game_id: gameId,
             round_id: state.round.id,
-            team_id: Number(document.getElementById("lightning-team").value),
-            count: Number(document.getElementById("lightning-count").value),
+            team_id: teamId,
+            count: count,
           });
         } else if (action === "lightning_correct") {
           socket.emit("lightning_mark", { game_id: gameId, correct: true });

@@ -1,5 +1,10 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from .extensions import db
+
+
+def utcnow_naive():
+    """Return current UTC time as a naive datetime (matches SQLite storage)."""
+    return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
 class Game(db.Model):
@@ -9,7 +14,7 @@ class Game(db.Model):
     name = db.Column(db.String(120), nullable=False)
     default_timer = db.Column(db.Integer, nullable=False, default=30)
     status = db.Column(db.String(20), nullable=False, default="setup")  # setup, active, completed
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow_naive)
 
     teams = db.relationship("Team", backref="game", cascade="all, delete-orphan", order_by="Team.order")
     rounds = db.relationship("Round", backref="game", cascade="all, delete-orphan", order_by="Round.order")
@@ -73,7 +78,7 @@ class Round(db.Model):
     )
 
     def effective_timer(self):
-        if self.timer_seconds:
+        if self.timer_seconds is not None:
             return self.timer_seconds
         return self.game.default_timer
 
@@ -133,13 +138,13 @@ class ScoreEvent(db.Model):
 
     id = db.Column(db.Integer, primary_key=True)
     game_id = db.Column(db.Integer, db.ForeignKey("games.id"), nullable=False)
-    team_id = db.Column(db.Integer, db.ForeignKey("teams.id"), nullable=True)
-    question_id = db.Column(db.Integer, db.ForeignKey("questions.id"), nullable=True)
-    round_id = db.Column(db.Integer, db.ForeignKey("rounds.id"), nullable=True)
+    team_id = db.Column(db.Integer, db.ForeignKey("teams.id", ondelete="SET NULL"), nullable=True)
+    question_id = db.Column(db.Integer, db.ForeignKey("questions.id", ondelete="SET NULL"), nullable=True)
+    round_id = db.Column(db.Integer, db.ForeignKey("rounds.id", ondelete="SET NULL"), nullable=True)
     event_type = db.Column(db.String(30), nullable=False)
     points = db.Column(db.Integer, nullable=False, default=0)
     reversed = db.Column(db.Boolean, nullable=False, default=False)
-    created_at = db.Column(db.DateTime, default=datetime.utcnow)
+    created_at = db.Column(db.DateTime, default=utcnow_naive)
 
     team = db.relationship("Team")
 
@@ -152,9 +157,9 @@ class GameState(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     game_id = db.Column(db.Integer, db.ForeignKey("games.id"), nullable=False, unique=True)
 
-    current_round_id = db.Column(db.Integer, db.ForeignKey("rounds.id"), nullable=True)
-    current_question_id = db.Column(db.Integer, db.ForeignKey("questions.id"), nullable=True)
-    current_turn_team_id = db.Column(db.Integer, db.ForeignKey("teams.id"), nullable=True)
+    current_round_id = db.Column(db.Integer, db.ForeignKey("rounds.id", ondelete="SET NULL"), nullable=True)
+    current_question_id = db.Column(db.Integer, db.ForeignKey("questions.id", ondelete="SET NULL"), nullable=True)
+    current_turn_team_id = db.Column(db.Integer, db.ForeignKey("teams.id", ondelete="SET NULL"), nullable=True)
 
     timer_duration = db.Column(db.Integer, nullable=True)
     timer_started_at = db.Column(db.DateTime, nullable=True)
@@ -162,9 +167,9 @@ class GameState(db.Model):
     timer_remaining_at_pause = db.Column(db.Integer, nullable=True)
 
     question_phase = db.Column(db.String(20), nullable=False, default="idle")
-    # idle, active, revealed
+    # idle, active, revealed, round_complete, lightning_turn_complete
 
-    lightning_team_id = db.Column(db.Integer, db.ForeignKey("teams.id"), nullable=True)
+    lightning_team_id = db.Column(db.Integer, db.ForeignKey("teams.id", ondelete="SET NULL"), nullable=True)
     lightning_correct = db.Column(db.Integer, nullable=False, default=0)
     lightning_total = db.Column(db.Integer, nullable=False, default=0)
     lightning_points_earned = db.Column(db.Integer, nullable=False, default=0)
