@@ -133,13 +133,9 @@ def on_mark_correct(data):
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
-    team = Team.query.filter_by(id=data.get("team_id"), game_id=game.id).first()
-    if not team:
-        emit("action_error", {"message": "Team not found."})
-        return
     state = game_logic.get_or_create_state(game)
     try:
-        game_logic.mark_correct(game, state, team)
+        game_logic.mark_correct(game, state)
     except game_logic.GameLogicError as e:
         emit("action_error", {"message": str(e)})
         return
@@ -152,13 +148,9 @@ def on_pass_question(data):
     game = _game_or_error(data.get("game_id"))
     if not game:
         return
-    team = Team.query.filter_by(id=data.get("team_id"), game_id=game.id).first()
-    if not team:
-        emit("action_error", {"message": "Team not found."})
-        return
     state = game_logic.get_or_create_state(game)
     try:
-        game_logic.pass_question(game, state, team)
+        game_logic.pass_question(game, state)
     except game_logic.GameLogicError as e:
         emit("action_error", {"message": str(e)})
         return
@@ -208,7 +200,6 @@ def on_next_question(data):
     else:
         game_logic._release_active_question(state)
         state.current_question_id = None
-        state.current_turn_team_id = None
         state.question_phase = "idle"
         state.timer_status = "stopped"
         state.timer_duration = None

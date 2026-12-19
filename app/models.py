@@ -54,9 +54,21 @@ class Team(db.Model):
     color = db.Column(db.String(7), nullable=False, default="#8CB0D1")
     score = db.Column(db.Integer, nullable=False, default=0)
     order = db.Column(db.Integer, nullable=False, default=0)
+    avatar_filename = db.Column(db.String(255), nullable=True)
+
+    @property
+    def avatar_url(self):
+        return f"/static/uploads/{self.avatar_filename}" if self.avatar_filename else None
 
     def to_dict(self):
-        return {"id": self.id, "name": self.name, "color": self.color, "score": self.score}
+        return {
+            "id": self.id,
+            "name": self.name,
+            "color": self.color,
+            "score": self.score,
+            "order": self.order,
+            "avatar_url": self.avatar_url,
+        }
 
 
 ROUND_TYPES = ("normal", "lightning", "av")

@@ -20,6 +20,16 @@
     return d.innerHTML;
   }
 
+  function avatarHtml(t, size = 32) {
+    if (t && t.avatar_url) {
+      return `<img src="${esc(t.avatar_url)}" alt="" class="rounded-xl object-cover border border-border shrink-0" style="width:${size}px;height:${size}px">`;
+    }
+    const dot = Math.max(8, Math.round(size * 0.5));
+    return `<span class="rounded-xl bg-surface border border-border flex items-center justify-center shrink-0" style="width:${size}px;height:${size}px">
+      <span class="rounded-full" style="width:${dot}px;height:${dot}px;background:${esc((t && t.color) || "#8CB0D1")}"></span>
+    </span>`;
+  }
+
   function setAudioIndicator(playing) {
     const indicator = document.getElementById("audio-indicator");
     if (!indicator) return;
@@ -105,7 +115,7 @@
           style="animation-delay:${i * 90}ms">
           <span class="flex items-center gap-4">
             <span class="font-display text-2xl w-8 ${i === 0 ? "text-lightning" : "text-muted"}">${i + 1}</span>
-            <span class="w-4 h-4 rounded-full" style="background:${esc(t.color)}"></span>
+            ${avatarHtml(t, 44)}
             <span class="font-display text-2xl">${esc(t.name)}</span>
           </span>
           <span class="font-display text-3xl font-semibold">${t.score}</span>
@@ -150,13 +160,17 @@
     scoreboardEl.innerHTML = sorted
       .map((t) => {
         const grew = prevScores[t.id] !== undefined && t.score > prevScores[t.id];
+        const onTurn = t.id === state.current_turn_team_id;
         return `
-        <div class="flex items-center gap-2 rounded-xl border border-border bg-surface px-4 py-2 ${
-          grew ? "animate-pulse-score" : ""
-        }">
-          <span class="w-3 h-3 rounded-full" style="background:${esc(t.color)}"></span>
-          <span class="font-medium text-sm">${esc(t.name)}</span>
-          <span class="font-display font-semibold text-sm ml-1">${t.score}</span>
+        <div class="flex items-center gap-3 rounded-2xl border px-4 py-3 ${
+          onTurn ? "border-primary bg-primary/10 shadow-lift" : "border-border bg-surface2"
+        } ${grew ? "animate-pulse-score" : ""}">
+          ${avatarHtml(t, 56)}
+          <div class="min-w-0 flex-1 text-left">
+            <p class="font-display font-semibold text-lg sm:text-xl truncate">${esc(t.name)}</p>
+            ${onTurn ? '<p class="text-xs uppercase tracking-widest text-primary font-semibold mt-0.5">On turn</p>' : ""}
+          </div>
+          <span class="font-display font-semibold text-3xl shrink-0">${t.score}</span>
         </div>`;
       })
       .join("");
@@ -180,19 +194,32 @@
       .map((q) => {
         const cls =
           q.status === "resolved"
-            ? "board-cell text-3xl sm:text-4xl bg-border/30 border-border/40 text-muted opacity-40"
+            ? "board-cell board-cell--display bg-border/30 border-border/40 text-muted opacity-40"
             : q.is_current
-            ? "board-cell text-3xl sm:text-4xl bg-primary text-surface border-primary"
-            : "board-cell text-3xl sm:text-4xl bg-surface text-text border-border";
+            ? "board-cell board-cell--display bg-primary text-surface border-primary"
+            : "board-cell board-cell--display bg-surface text-text border-border";
         return `<div class="${cls}">${q.number}</div>`;
       })
       .join("");
     const allDone = (state.board || []).length > 0 && state.board.every((q) => q.status === "resolved");
+    const turnTeam = (state.teams || []).find((t) => t.id === state.current_turn_team_id);
     return `
       <div class="w-full">
         <p class="text-sm uppercase tracking-widest text-muted mb-3">${esc(state.round.name)}</p>
-        <p class="font-display text-2xl mb-5">${allDone ? "Round complete" : "Pick a number"}</p>
-        <div class="board-grid max-w-3xl mx-auto">${cells}</div>
+        ${
+          allDone
+            ? `<p class="font-display text-3xl sm:text-4xl mb-6">Round complete</p>`
+            : `${
+                turnTeam
+                  ? `<p class="font-display text-3xl sm:text-4xl mb-1 flex items-center justify-center gap-3">
+                       ${avatarHtml(turnTeam, 56)}
+                       <span style="color:${esc(turnTeam.color)}">${esc(turnTeam.name)}'s turn</span>
+                     </p>`
+                  : ""
+              }
+               <p class="text-xl text-muted mb-6">Pick a number</p>`
+        }
+        <div class="board-grid max-w-6xl mx-auto">${cells}</div>
       </div>`;
   }
 
@@ -258,6 +285,7 @@
       : "";
 
     if (phase === "revealed") {
+      const nextTeam = (state.teams || []).find((t) => t.id === state.current_turn_team_id);
       stageEl.innerHTML = `
         ${state.round.type === "lightning" ? `<p class="text-sm uppercase tracking-widest text-lightning mb-3">⚡ Lightning round</p>` : ""}
         <p class="font-display text-2xl sm:text-3xl mb-6 max-w-4xl">${esc(q.text)}</p>
@@ -266,7 +294,15 @@
         <div class="inline-block rounded-2xl bg-success/10 border border-success/30 px-8 py-5 animate-fade-up">
           <p class="text-xs uppercase tracking-widest text-success mb-1">Answer</p>
           <p class="font-display text-3xl font-semibold">${esc(q.answer)}</p>
-        </div>`;
+        </div>
+        ${
+          nextTeam
+            ? `<p class="text-sm text-muted mt-5 flex items-center justify-center gap-2">
+                 Next up: ${avatarHtml(nextTeam, 28)}
+                 <span class="font-medium" style="color:${esc(nextTeam.color)}">${esc(nextTeam.name)}</span>
+               </p>`
+            : ""
+        }`;
       setAudioIndicator(!audioEl.paused && !audioEl.ended);
       return;
     }
@@ -276,13 +312,16 @@
       state.lightning && state.lightning.team
         ? state.lightning.team
         : { name: "Team", color: "rgb(var(--color-primary))" };
-    const passedTeam = state.teams.find((t) => t.id === state.current_turn_team_id) || {};
+    const turnTeam = (state.teams || []).find((t) => t.id === state.current_turn_team_id) || {};
     const turnBanner =
       state.round.type === "lightning" && state.lightning
         ? `<p class="text-sm uppercase tracking-widest text-lightning mb-1">⚡ Lightning — <span style="color:${esc(lightningTeam.color)}">${esc(lightningTeam.name)}</span></p>
            <p class="text-xs text-muted mb-4">${state.lightning.correct} / ${state.lightning.total} so far</p>`
         : state.current_turn_team_id
-        ? `<p class="text-sm text-muted mb-4">Passed to <span class="font-medium" style="color:${esc(passedTeam.color || "")}">${esc(passedTeam.name || "")}</span></p>`
+        ? `<p class="font-display text-lg mb-4 flex items-center justify-center gap-2">
+             ${avatarHtml(turnTeam, 36)}
+             <span style="color:${esc(turnTeam.color || "")}">${esc(turnTeam.name || "")}'s turn</span>
+           </p>`
         : "";
 
     stageEl.innerHTML = `

@@ -6,10 +6,95 @@ class GameLogicError(Exception):
     pass
 
 
+def ordered_teams(game):
+    return sorted(game.teams, key=lambda t: (t.order, t.id))
+
+
+def _first_turn_team_id(game):
+    teams = ordered_teams(game)
+    return teams[0].id if teams else None
+
+
+def _next_turn_team_id(game, current_team_id):
+    teams = ordered_teams(game)
+    if not teams:
+        return None
+    team_ids = [t.id for t in teams]
+    if current_team_id in team_ids:
+        return teams[(team_ids.index(current_team_id) + 1) % len(teams)].id
+    return teams[0].id
+
+
+def ensure_turn(game, state):
+    team_ids = {t.id for t in game.teams}
+    if state.current_turn_team_id not in team_ids:
+        state.current_turn_team_id = _first_turn_team_id(game)
+    return state.current_turn_team_id
+
+
+def advance_turn(game, state):
+    ensure_turn(game, state)
+    state.current_turn_team_id = _next_turn_team_id(game, state.current_turn_team_id)
+    return state.current_turn_team_id
+
+
+def current_turn_team(game, state):
+    ensure_turn(game, state)
+    return next((t for t in game.teams if t.id == state.current_turn_team_id), None)
+
+
+def _passed_team_ids(game, question_id):
+    if not question_id:
+        return set()
+    events = ScoreEvent.query.filter_by(
+        game_id=game.id,
+        question_id=question_id,
+        event_type="pass",
+        reversed=False,
+    ).all()
+    return {e.team_id for e in events if e.team_id is not None}
+
+
+def _question_owner_team_id(game, question, fallback_team_id):
+    """Team whose turn it was when this question started.
+
+    Passes change the active answerer for the current question, but the outer
+    turn rotation advances from the team that started the question. The first
+    pass event records that team.
+    """
+    if question and question.id:
+        first_pass = (
+            ScoreEvent.query.filter_by(
+                game_id=game.id,
+                question_id=question.id,
+                event_type="pass",
+                reversed=False,
+            )
+            .order_by(ScoreEvent.id.asc())
+            .first()
+        )
+        if first_pass and first_pass.team_id is not None:
+            return first_pass.team_id
+    return fallback_team_id
+
+
+def _advance_after_resolved_question(game, state, question, acting_team_id):
+    owner_id = _question_owner_team_id(game, question, acting_team_id)
+    state.current_turn_team_id = _next_turn_team_id(game, owner_id)
+    return state.current_turn_team_id
+
+
 def get_or_create_state(game):
     if game.state:
-        return game.state
+        state = game.state
+        team_ids = {t.id for t in game.teams}
+        if state.current_turn_team_id not in team_ids and game.teams:
+            state.current_turn_team_id = _first_turn_team_id(game)
+            db.session.commit()
+        return state
     state = GameState(game_id=game.id)
+    if game.teams:
+        state.current_turn_team_id = _first_turn_team_id(game)
     db.session.add(state)
     db.session.commit()
     return state
@@ -66,7 +151,7 @@ def select_round(game, state, round_obj):
     _release_unused_lightning_pool(state)
     state.current_round_id = round_obj.id
     state.current_question_id = None
-    state.current_turn_team_id = None
+    state.current_turn_team_id = _first_turn_team_id(game)
     state.question_phase = "idle"
     state.timer_status = "stopped"
     state.timer_started_at = None
@@ -79,6 +164,40 @@ def select_round(game, state, round_obj):
     db.session.commit()
 
 
+def reset_game_for_replay(game, state):
+    """Reset scores, questions, events, and live state so a completed game can be played again."""
+    rounds = sorted(game.rounds, key=lambda r: (r.order, r.id))
+    if not rounds:
+        raise GameLogicError("Add at least one round before replaying.")
+    if not game.teams:
+        raise GameLogicError("Add at least one team before replaying.")
+
+    for team in game.teams:
+        team.score = 0
+    for round_obj in game.rounds:
+        for question in round_obj.questions:
+            question.status = "pending"
+            question.used_in_lightning_turn = None
+
+    ScoreEvent.query.filter_by(game_id=game.id).delete(synchronize_session=False)
+
+    state.current_round_id = rounds[0].id
+    state.current_question_id = None
+    state.current_turn_team_id = _first_turn_team_id(game)
+    state.timer_duration = None
+    state.timer_started_at = None
+    state.timer_status = "stopped"
+    state.timer_remaining_at_pause = None
+    state.question_phase = "idle"
+    state.lightning_team_id = None
+    state.lightning_correct = 0
+    state.lightning_total = 0
+    state.lightning_points_earned = 0
+    state.lightning_turn_number = 0
+    game.status = "active"
+    db.session.commit()
+
+
 def start_question(game, state, question):
     if question.round.game_id != game.id:
         raise GameLogicError("That question does not belong to this game.")
@@ -86,13 +205,12 @@ def start_question(game, state, question):
         raise GameLogicError("That question has already been played.")
     if state.current_question_id != question.id:
         _release_active_question(state)
+    ensure_turn(game, state)
     round_obj = question.round
     _start_timer(state, round_obj.effective_timer())
     state.current_question_id = question.id
     state.current_round_id = round_obj.id
     state.question_phase = "active"
-    if round_obj.type != "lightning":
-        state.current_turn_team_id = None
     question.status = "active"
     db.session.commit()
 
@@ -131,10 +249,17 @@ def restart_timer(state):
         db.session.commit()
 
 
-def mark_correct(game, state, team):
+def mark_correct(game, state, team=None):
     question = state.current_question
     if not question or state.question_phase != "active" or question.status == "resolved":
         raise GameLogicError("No active question to score.")
+    if team is None:
+        team = current_turn_team(game, state)
+    elif team.game_id != game.id:
+        raise GameLogicError("That team does not belong to this game.")
+    if not team:
+        raise GameLogicError("No team is currently on turn.")
+    state.current_turn_team_id = team.id
     team.score += question.points
     question.status = "resolved"
     state.question_phase = "revealed"
@@ -144,18 +269,38 @@ def mark_correct(game, state, team):
         round_id=question.round_id, event_type="correct", points=question.points,
     )
     db.session.add(event)
+    _advance_after_resolved_question(game, state, question, team.id)
     db.session.commit()
 
 
-def pass_question(game, state, target_team):
+def pass_question(game, state, target_team=None):
     question = state.current_question
     if not question or state.question_phase != "active" or question.status == "resolved":
         raise GameLogicError("No active question to pass.")
-    state.current_turn_team_id = target_team.id
-    restart_timer(state)
+    teams = ordered_teams(game)
+    if len(teams) < 2:
+        raise GameLogicError("At least two teams are needed to pass.")
+    current = current_turn_team(game, state)
+    if not current:
+        raise GameLogicError("No team is currently on turn.")
+
+    passed_ids = _passed_team_ids(game, question.id)
+    team_ids = [t.id for t in teams]
+    start = team_ids.index(current.id)
+    next_team = None
+    for step in range(1, len(teams)):
+        candidate = teams[(start + step) % len(teams)]
+        if candidate.id not in passed_ids and candidate.id != current.id:
+            next_team = candidate
+            break
+    if not next_team:
+        raise GameLogicError("All teams have had a chance to answer — reveal the answer.")
+
+    state.current_turn_team_id = next_team.id
+    _start_timer(state, question.round.effective_timer())
     state.question_phase = "active"
     event = ScoreEvent(
-        game_id=game.id, team_id=target_team.id, question_id=question.id,
+        game_id=game.id, team_id=current.id, question_id=question.id,
         round_id=question.round_id, event_type="pass", points=0,
     )
     db.session.add(event)
@@ -166,14 +311,18 @@ def reveal_answer(game, state):
     question = state.current_question
     if not question or state.question_phase != "active" or question.status == "resolved":
         raise GameLogicError("No active question to reveal.")
+    team = current_turn_team(game, state)
+    if not team:
+        raise GameLogicError("No team is currently on turn.")
     question.status = "resolved"
     state.question_phase = "revealed"
     state.timer_status = "stopped"
     event = ScoreEvent(
-        game_id=game.id, team_id=None, question_id=question.id,
+        game_id=game.id, team_id=team.id, question_id=question.id,
         round_id=question.round_id, event_type="reveal", points=0,
     )
     db.session.add(event)
+    _advance_after_resolved_question(game, state, question, team.id)
     db.session.commit()
 
 
@@ -261,6 +410,7 @@ def lightning_mark(game, state, correct):
         state.current_question_id = None
         state.question_phase = "lightning_turn_complete"
         state.timer_status = "stopped"
+        advance_turn(game, state)
         db.session.commit()
         return {"turn_complete": True}
 
@@ -292,19 +442,7 @@ def undo_last_action(game, state):
             state.current_question_id = q.id
             state.question_phase = "active"
 
-            if last.event_type == "pass":
-                prev_pass = (
-                    ScoreEvent.query.filter_by(
-                        game_id=game.id,
-                        question_id=q.id,
-                        event_type="pass",
-                        reversed=False,
-                    )
-                    .order_by(ScoreEvent.id.desc())
-                    .first()
-                )
-                state.current_turn_team_id = prev_pass.team_id if prev_pass else None
-            elif last.event_type in ("lightning_correct", "lightning_incorrect"):
+            if last.event_type in ("lightning_correct", "lightning_incorrect"):
                 if q.used_in_lightning_turn:
                     state.lightning_turn_number = q.used_in_lightning_turn
                     turn_qs = Question.query.filter_by(
@@ -330,7 +468,10 @@ def undo_last_action(game, state):
                     state.lightning_points_earned = max(0, state.lightning_points_earned - last.points)
                 state.lightning_team_id = last.team_id or state.lightning_team_id
                 state.current_turn_team_id = state.lightning_team_id
+            elif last.team_id is not None:
+                state.current_turn_team_id = last.team_id
 
+            ensure_turn(game, state)
             _start_timer(state, q.round.effective_timer())
 
     db.session.commit()
@@ -343,6 +484,16 @@ def serialize_state(game, state, include_answer):
     round_obj = state.current_round
     question = state.current_question
     teams_sorted = sorted(game.teams, key=lambda t: t.score, reverse=True)
+    turn_order = ordered_teams(game)
+    turn_ids = {t.id for t in turn_order}
+    turn_team_id = state.current_turn_team_id if state.current_turn_team_id in turn_ids else (
+        turn_order[0].id if turn_order else None
+    )
+    next_turn_team_id = _next_turn_team_id(game, turn_team_id) if turn_order else None
+    can_pass = False
+    if question and state.question_phase == "active" and len(turn_order) >= 2:
+        passed_ids = _passed_team_ids(game, question.id)
+        can_pass = any(t.id != turn_team_id and t.id not in passed_ids for t in turn_order)
 
     data = {
         "game_id": game.id,
@@ -362,7 +513,9 @@ def serialize_state(game, state, include_answer):
             "status": state.timer_status,
         },
         "teams": [t.to_dict() for t in teams_sorted],
-        "current_turn_team_id": state.current_turn_team_id,
+        "current_turn_team_id": turn_team_id,
+        "next_turn_team_id": next_turn_team_id,
+        "can_pass": can_pass,
         "lightning": None,
     }
 

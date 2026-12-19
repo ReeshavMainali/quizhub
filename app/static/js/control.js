@@ -20,6 +20,16 @@
     return d.innerHTML;
   }
 
+  function avatarHtml(t, size = 28) {
+    if (t && t.avatar_url) {
+      return `<img src="${esc(t.avatar_url)}" alt="" class="rounded-lg object-cover border border-border shrink-0" style="width:${size}px;height:${size}px">`;
+    }
+    const dot = Math.max(8, Math.round(size * 0.5));
+    return `<span class="rounded-lg bg-surface border border-border flex items-center justify-center shrink-0" style="width:${size}px;height:${size}px">
+      <span class="rounded-full" style="width:${dot}px;height:${dot}px;background:${esc((t && t.color) || "#8CB0D1")}"></span>
+    </span>`;
+  }
+
   function showToast(message, kind = "error") {
     const el = document.createElement("div");
     el.className =
@@ -32,10 +42,18 @@
     setTimeout(() => el.remove(), 4500);
   }
 
-  function teamPassOptions(teams) {
-    return teams
-      .map((t) => `<option value="${t.id}">${esc(t.name)}</option>`)
+  function teamPassOptions(teams, selectedId) {
+    return [...teams]
+      .sort((a, b) => (a.order ?? 0) - (b.order ?? 0) || a.id - b.id)
+      .map(
+        (t) =>
+          `<option value="${t.id}" ${t.id === selectedId ? "selected" : ""}>${esc(t.name)}</option>`
+      )
       .join("");
+  }
+
+  function teamById(id) {
+    return (state.teams || []).find((t) => t.id === id) || null;
   }
 
   // -------------------------------------------------------------- socket
@@ -66,7 +84,7 @@
         <li class="flex items-center justify-between rounded-lg border border-border px-3 py-2">
           <span class="flex items-center gap-2">
             <span class="text-muted text-xs w-4">${i + 1}</span>
-            <span class="w-3 h-3 rounded-full" style="background:${esc(t.color)}"></span>
+            ${avatarHtml(t, 28)}
             <span class="font-medium">${esc(t.name)}</span>
           </span>
           <span class="font-display font-semibold">${t.score}</span>
@@ -124,16 +142,22 @@
   function renderScoreboard() {
     scoreboardEl.innerHTML = state.teams
       .map(
-        (t) => `
+        (t) => {
+          const onTurn = t.id === state.current_turn_team_id;
+          return `
         <li class="flex items-center justify-between rounded-lg border px-3 py-2 ${
-          state.current_turn_team_id === t.id ? "border-primary" : "border-border"
+          onTurn ? "border-primary bg-primary/10" : "border-border"
         }">
           <span class="flex items-center gap-2 text-sm font-medium">
-            <span class="w-2.5 h-2.5 rounded-full" style="background:${esc(t.color)}"></span>
+            ${avatarHtml(t, 32)}
             ${esc(t.name)}
           </span>
-          <span class="font-display font-semibold">${t.score}</span>
-        </li>`
+          <span class="flex items-center gap-2">
+            ${onTurn ? '<span class="text-[10px] uppercase tracking-wide text-primary font-semibold">On turn</span>' : ""}
+            <span class="font-display font-semibold">${t.score}</span>
+          </span>
+        </li>`;
+        }
       )
       .join("");
   }
@@ -235,12 +259,16 @@
       })
       .join("");
     const allDone = (state.board || []).length > 0 && state.board.every((q) => q.status === "resolved");
+    const turnTeam = teamById(state.current_turn_team_id);
+    const prompt = allDone
+      ? "Round complete — every question has been played"
+      : turnTeam
+      ? `<span class="inline-flex items-center justify-center gap-2 align-middle">${avatarHtml(turnTeam, 36)}<span style="color:${esc(turnTeam.color)}">${esc(turnTeam.name)}</span></span>'s turn — pick a number`
+      : "Have them pick a number";
     return `
       <div class="m-auto w-full text-center py-4">
         <p class="text-xs uppercase tracking-wide text-muted mb-1">${esc(state.round.name)}</p>
-        <p class="font-display text-lg mb-4">${
-          allDone ? "Round complete — every question has been played" : "Have them pick a number"
-        }</p>
+        <p class="font-display text-lg mb-4">${prompt}</p>
         <div class="board-grid max-w-2xl mx-auto">${cells}</div>
       </div>`;
   }
@@ -263,6 +291,9 @@
         </div>`
       : "";
 
+    const turnTeam = teamById(state.current_turn_team_id);
+    const nextTeam = teamById(state.next_turn_team_id);
+
     if (phase === "revealed") {
       return `
         <div class="flex items-start justify-between gap-4 mb-4">
@@ -272,10 +303,15 @@
         <p class="font-display text-xl mb-4">${esc(q.text)}</p>
         ${media}
         ${choices}
-        <div class="rounded-lg bg-success/10 border border-success/30 px-4 py-3 mb-5">
+        <div class="rounded-lg bg-success/10 border border-success/30 px-4 py-3 mb-4">
           <p class="text-xs uppercase tracking-wide text-success mb-1">Answer</p>
           <p class="font-medium">${esc(q.answer)}</p>
         </div>
+        ${
+          turnTeam
+            ? `<p class="text-sm text-muted mb-4 flex items-center gap-2">Next up: ${avatarHtml(turnTeam, 28)}<span class="font-medium" style="color:${esc(turnTeam.color)}">${esc(turnTeam.name)}</span></p>`
+            : ""
+        }
         <button data-action="next_question" class="btn-primary mt-auto">Back to board →</button>
       `;
     }
@@ -287,7 +323,13 @@
           ${ringSvg("ring-main", 64)}
           <div>
             <span class="badge bg-primary/10 border-primary/30 text-primary">${esc(state.round.name)}</span>
-            <p class="text-xs text-muted mt-1">${q.points} pts</p>
+            <p class="text-xs text-muted mt-1 flex items-center gap-1.5">
+              ${
+                turnTeam
+                  ? `${avatarHtml(turnTeam, 22)}${esc(turnTeam.name)} · `
+                  : ""
+              }${q.points} pts
+            </p>
           </div>
         </div>
         ${timerControls()}
@@ -300,21 +342,19 @@
         <p class="font-medium">${esc(q.answer)}</p>
       </div>
       <div class="mt-auto space-y-3">
-        <div>
-          <p class="label mb-2">Mark correct</p>
-          <div class="flex flex-wrap gap-2">
-            ${state.teams
-              .map(
-                (t) => `<button data-action="mark_correct" data-team-id="${t.id}"
-                  class="btn-secondary border-2" style="border-color:${esc(t.color)}">${esc(t.name)}</button>`
-              )
-              .join("")}
-          </div>
+        <div class="grid grid-cols-2 gap-3">
+          <button data-action="mark_correct" class="btn-success !py-4 text-base" ${turnTeam ? "" : "disabled"}>
+            ✓ Correct${turnTeam ? ` (+${q.points} to ${esc(turnTeam.name)})` : ""}
+          </button>
+          <button data-action="reveal_answer" class="btn-secondary !py-4 text-base" ${turnTeam ? "" : "disabled"}>
+            ✗ Incorrect / Reveal
+          </button>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <select id="pass-target" class="input !w-auto" ${state.teams.length ? "" : "disabled"}>${teamPassOptions(state.teams)}</select>
-          <button data-action="pass_question" class="btn-secondary" ${state.teams.length ? "" : "disabled"}>Pass to team</button>
-          <button data-action="reveal_answer" class="btn-danger ml-auto">Reveal (no score)</button>
+          <button data-action="pass_question" class="btn-secondary" ${state.can_pass && nextTeam ? "" : "disabled"}>
+            ${state.can_pass && nextTeam ? `Pass → ${esc(nextTeam.name)}` : "Pass unavailable"}
+          </button>
+          <span class="text-xs text-muted">Pass keeps the question active and restarts the timer.</span>
         </div>
       </div>
     `;
@@ -343,7 +383,7 @@
           <div class="space-y-3 text-left">
             <div>
               <label class="label">Team</label>
-              <select id="lightning-team" class="input" ${state.teams.length ? "" : "disabled"}>${teamPassOptions(state.teams)}</select>
+              <select id="lightning-team" class="input" ${state.teams.length ? "" : "disabled"}>${teamPassOptions(state.teams, state.current_turn_team_id)}</select>
             </div>
             <div>
               <label class="label">Questions this turn</label>
@@ -399,10 +439,9 @@
       el.addEventListener("click", () => {
         const action = el.dataset.action;
         if (action === "mark_correct") {
-          socket.emit("mark_correct", { game_id: gameId, team_id: Number(el.dataset.teamId) });
+          socket.emit("mark_correct", { game_id: gameId });
         } else if (action === "pass_question") {
-          const teamId = Number(document.getElementById("pass-target").value);
-          socket.emit("pass_question", { game_id: gameId, team_id: teamId });
+          socket.emit("pass_question", { game_id: gameId });
         } else if (action === "reveal_answer") {
           socket.emit("reveal_answer", { game_id: gameId });
         } else if (action === "next_question") {

@@ -76,6 +76,12 @@ def create_app(test_config=None):
 
     with app.app_context():
         db.create_all()
+        from sqlalchemy import inspect, text
+
+        team_columns = {c["name"] for c in inspect(db.engine).get_columns("teams")}
+        if "avatar_filename" not in team_columns:
+            with db.engine.begin() as conn:
+                conn.execute(text("ALTER TABLE teams ADD COLUMN avatar_filename VARCHAR(255)"))
 
     from .routes import bp as routes_bp
     app.register_blueprint(routes_bp)

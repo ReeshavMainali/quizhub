@@ -37,6 +37,13 @@
     </div>
     <div class="mt-4 flex flex-wrap gap-2">
       <a href="{{ url_for('main.game_setup', game_id=game.id) if game.status == 'setup' else url_for('main.control', game_id=game.id) }}" class="btn-secondary">Open</a>
+      {% if game.status == 'completed' %}
+      <form method="POST" action="{{ url_for('main.replay_game', game_id=game.id) }}"
+            onsubmit="return confirm('Replay this game from the start? Scores and question progress will be reset.');">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <button type="submit" class="btn-primary">Replay</button>
+      </form>
+      {% endif %}
       <a href="{{ url_for('main.edit_game', game_id=game.id) }}" class="btn-secondary">Edit</a>
       <form method="POST" action="{{ url_for('main.delete_game', game_id=game.id) }}" onsubmit="return confirm('Delete this game and everything in it? This can\'t be undone.');">
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">

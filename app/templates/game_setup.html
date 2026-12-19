@@ -33,7 +33,11 @@
       {% for team in game.teams %}
       <li class="flex items-center justify-between gap-2 rounded-lg border border-border px-3 py-2">
         <span class="flex items-center gap-2 text-sm font-medium">
+          {% if team.avatar_url %}
+          <img src="{{ team.avatar_url }}" alt="" class="w-8 h-8 rounded-lg object-cover border border-border shrink-0">
+          {% else %}
           <span class="w-3 h-3 rounded-full shrink-0" style="background:{{ team.color }}"></span>
+          {% endif %}
           {{ team.name }}
         </span>
         <div class="flex items-center gap-2">
@@ -54,13 +58,31 @@
     <p class="text-sm text-muted mb-4">No teams yet.</p>
     {% endif %}
 
-    <form method="POST" action="{{ url_for('main.add_team', game_id=game.id) }}" class="space-y-3 border-t border-border pt-4">
+    <form method="POST" action="{{ url_for('main.add_team', game_id=game.id) }}" enctype="multipart/form-data" class="space-y-3 border-t border-border pt-4">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <div>
         <label class="label" for="team-name">Team name</label>
         <input class="input" type="text" name="name" id="team-name" placeholder="e.g. Team Falcon" required>
       </div>
       <div>
+        <span class="label">Team icon</span>
+        <div class="grid grid-cols-2 gap-2">
+          <label class="cursor-pointer">
+            <input type="radio" name="avatar_mode" value="color" class="sr-only peer" checked>
+            <span class="flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm peer-checked:border-primary peer-checked:bg-primary/10">
+              <span class="w-3 h-3 rounded-full bg-primary"></span>
+              Color dot
+            </span>
+          </label>
+          <label class="cursor-pointer">
+            <input type="radio" name="avatar_mode" value="image" class="sr-only peer">
+            <span class="flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm peer-checked:border-primary peer-checked:bg-primary/10">
+              Display picture
+            </span>
+          </label>
+        </div>
+      </div>
+      <div id="avatar-color-row">
         <span class="label">Color</span>
         <div class="flex flex-wrap gap-2">
           {% for color in team_colors %}
@@ -71,6 +93,12 @@
           </label>
           {% endfor %}
         </div>
+      </div>
+      <div id="avatar-image-row" class="hidden">
+        <label class="label" for="team-avatar">Display picture</label>
+        <input class="input" type="file" name="avatar" id="team-avatar"
+               accept=".png,.jpg,.jpeg,.gif,.webp">
+        <p class="text-xs text-muted mt-1">PNG, JPG, GIF or WebP. Shown instead of the color dot.</p>
       </div>
       <button type="submit" class="btn-secondary w-full">Add team</button>
     </form>
@@ -274,4 +302,26 @@
     {% endfor %}
   </section>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var colorRow = document.getElementById("avatar-color-row");
+    var imageRow = document.getElementById("avatar-image-row");
+    var fileInput = document.getElementById("team-avatar");
+    var radios = document.querySelectorAll('input[name="avatar_mode"]');
+
+    function syncAvatarFields() {
+      var checked = document.querySelector('input[name="avatar_mode"]:checked');
+      var isImage = checked && checked.value === "image";
+      colorRow.classList.toggle("hidden", isImage);
+      imageRow.classList.toggle("hidden", !isImage);
+      if (fileInput) fileInput.required = isImage;
+    }
+
+    radios.forEach(function (r) { r.addEventListener("change", syncAvatarFields); });
+    syncAvatarFields();
+  })();
+</script>
 {% endblock %}

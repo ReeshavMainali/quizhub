@@ -163,8 +163,28 @@ def add_team(game_id):
     if not name:
         flash("Team name can't be empty.", "error")
         return redirect(url_for("main.game_setup", game_id=game.id))
+
+    avatar_mode = request.form.get("avatar_mode", "color")
+    avatar_filename = None
+    if avatar_mode == "image":
+        avatar_file = request.files.get("avatar")
+        if not avatar_file or not avatar_file.filename:
+            flash("Choose a display picture or switch back to color dot.", "error")
+            return redirect(url_for("main.game_setup", game_id=game.id))
+        try:
+            avatar_filename = _save_upload(avatar_file, IMAGE_EXTS)
+        except ValueError as e:
+            flash(str(e), "error")
+            return redirect(url_for("main.game_setup", game_id=game.id))
+
     next_order = max((t.order for t in game.teams), default=-1) + 1
-    team = Team(game_id=game.id, name=name, color=color, order=next_order)
+    team = Team(
+        game_id=game.id,
+        name=name,
+        color=color,
+        order=next_order,
+        avatar_filename=avatar_filename,
+    )
     db.session.add(team)
     db.session.commit()
     return redirect(url_for("main.game_setup", game_id=game.id))
@@ -182,8 +202,10 @@ def delete_team(game_id, team_id):
             if state.question_phase == "lightning_turn_complete":
                 state.question_phase = "idle"
     ScoreEvent.query.filter_by(team_id=team.id).update({"team_id": None})
+    avatar_filename = team.avatar_filename
     db.session.delete(team)
     db.session.commit()
+    _delete_upload(avatar_filename)
     return redirect(url_for("main.game_setup", game_id=game_id))
 
 
@@ -198,10 +220,34 @@ def edit_team(game_id, team_id):
     if not name:
         flash("Team name can't be empty.", "error")
         return redirect(url_for("main.edit_team", game_id=game_id, team_id=team_id))
+
+    avatar_mode = request.form.get("avatar_mode", "color")
+    old_avatar = team.avatar_filename
+    old_to_delete = None
+    if avatar_mode == "image":
+        avatar_file = request.files.get("avatar")
+        if avatar_file and avatar_file.filename:
+            try:
+                new_avatar = _save_upload(avatar_file, IMAGE_EXTS)
+            except ValueError as e:
+                flash(str(e), "error")
+                return redirect(url_for("main.edit_team", game_id=game_id, team_id=team_id))
+            team.avatar_filename = new_avatar
+            if old_avatar and old_avatar != new_avatar:
+                old_to_delete = old_avatar
+        elif not old_avatar:
+            flash("Choose a display picture or switch back to color dot.", "error")
+            return redirect(url_for("main.edit_team", game_id=game_id, team_id=team_id))
+    else:
+        team.avatar_filename = None
+        if old_avatar:
+            old_to_delete = old_avatar
+
     team.name = name
     if color in TEAM_COLORS:
         team.color = color
     db.session.commit()
+    _delete_upload(old_to_delete)
     flash("Team updated.", "success")
     return redirect(url_for("main.game_setup", game_id=game_id))
 
@@ -521,6 +567,27 @@ def start_game(game_id):
     first_round = sorted(game.rounds, key=lambda r: (r.order, r.id))[0]
     game_logic.select_round(game, state, first_round)
     db.session.commit()
+    return redirect(url_for("main.control", game_id=game_id))
+
+
+@bp.route("/games/<int:game_id>/replay", methods=["POST"])
+def replay_game(game_id):
+    game = Game.query.get_or_404(game_id)
+    if game.status != "completed":
+        flash("Only completed games can be replayed.", "info")
+        return redirect(url_for("main.control", game_id=game_id))
+    if not game.teams or not game.rounds:
+        flash("Add at least one team and one round before replaying.", "error")
+        return redirect(url_for("main.game_setup", game_id=game_id))
+    state = game_logic.get_or_create_state(game)
+    try:
+        game_logic.reset_game_for_replay(game, state)
+    except game_logic.GameLogicError as e:
+        flash(str(e), "error")
+        return redirect(url_for("main.game_setup", game_id=game_id))
+    from .sockets import broadcast_state
+
+    broadcast_state(game)
     return redirect(url_for("main.control", game_id=game_id))
 
 

@@ -6,18 +6,36 @@
   <div class="flex items-center justify-between mb-6">
     <div>
       <h1 class="text-2xl font-display font-semibold">Edit team</h1>
-      <p class="text-sm text-muted">Change the team name and color.</p>
+      <p class="text-sm text-muted">Change the team name, color, or display picture.</p>
     </div>
     <a href="{{ url_for('main.game_setup', game_id=game.id) }}" class="btn-secondary">Back</a>
   </div>
 
-  <form method="POST" action="{{ url_for('main.edit_team', game_id=game.id, team_id=team.id) }}" class="space-y-4">
+  <form method="POST" action="{{ url_for('main.edit_team', game_id=game.id, team_id=team.id) }}" enctype="multipart/form-data" class="space-y-4">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div>
       <label class="label" for="name">Team name</label>
       <input class="input" type="text" id="name" name="name" value="{{ team.name }}" required>
     </div>
     <div>
+      <span class="label">Team icon</span>
+      <div class="grid grid-cols-2 gap-2">
+        <label class="cursor-pointer">
+          <input type="radio" name="avatar_mode" value="color" class="sr-only peer" {{ 'checked' if not team.avatar_filename }}>
+          <span class="flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm peer-checked:border-primary peer-checked:bg-primary/10">
+            <span class="w-3 h-3 rounded-full bg-primary"></span>
+            Color dot
+          </span>
+        </label>
+        <label class="cursor-pointer">
+          <input type="radio" name="avatar_mode" value="image" class="sr-only peer" {{ 'checked' if team.avatar_filename }}>
+          <span class="flex items-center justify-center gap-2 rounded-lg border border-border px-3 py-2 text-sm peer-checked:border-primary peer-checked:bg-primary/10">
+            Display picture
+          </span>
+        </label>
+      </div>
+    </div>
+    <div id="avatar-color-row" class="{{ 'hidden' if team.avatar_filename else '' }}">
       <span class="label">Color</span>
       <div class="flex flex-wrap gap-2">
         {% for color in team_colors %}
@@ -28,10 +46,45 @@
         {% endfor %}
       </div>
     </div>
+    <div id="avatar-image-row" class="{{ '' if team.avatar_filename else 'hidden' }}">
+      {% if team.avatar_url %}
+      <div class="flex items-center gap-3 mb-2">
+        <img src="{{ team.avatar_url }}" alt="" class="w-12 h-12 rounded-xl object-cover border border-border">
+        <p class="text-xs text-muted">Current display picture. Choose a new file to replace it.</p>
+      </div>
+      {% endif %}
+      <label class="label" for="edit-team-avatar">Display picture</label>
+      <input class="input" type="file" name="avatar" id="edit-team-avatar"
+             accept=".png,.jpg,.jpeg,.gif,.webp">
+      <p class="text-xs text-muted mt-1">PNG, JPG, GIF or WebP. Choosing "Color dot" removes the picture.</p>
+    </div>
     <div class="flex gap-2 justify-end pt-4">
       <a href="{{ url_for('main.game_setup', game_id=game.id) }}" class="btn-secondary">Cancel</a>
       <button type="submit" class="btn-primary">Save changes</button>
     </div>
   </form>
 </div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    var colorRow = document.getElementById("avatar-color-row");
+    var imageRow = document.getElementById("avatar-image-row");
+    var fileInput = document.getElementById("edit-team-avatar");
+    var radios = document.querySelectorAll('input[name="avatar_mode"]');
+    var hasAvatar = {{ 'true' if team.avatar_filename else 'false' }};
+
+    function syncAvatarFields() {
+      var checked = document.querySelector('input[name="avatar_mode"]:checked');
+      var isImage = checked && checked.value === "image";
+      colorRow.classList.toggle("hidden", isImage);
+      imageRow.classList.toggle("hidden", !isImage);
+      if (fileInput) fileInput.required = isImage && !hasAvatar;
+    }
+
+    radios.forEach(function (r) { r.addEventListener("change", syncAvatarFields); });
+    syncAvatarFields();
+  })();
+</script>
 {% endblock %}
