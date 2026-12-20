@@ -107,6 +107,7 @@ def delete_game(game_id):
         for fn in (q.image_filename, q.audio_filename)
         if fn
     ]
+    media_files.extend(t.avatar_filename for t in game.teams if t.avatar_filename)
     db.session.delete(game)
     db.session.commit()
     for fn in media_files:
@@ -198,9 +199,21 @@ def delete_team(game_id, team_id):
         if state.current_turn_team_id == team.id:
             state.current_turn_team_id = None
         if state.lightning_team_id == team.id:
+            # Return the interrupted turn's unplayed questions to the pool and
+            # clear the lightning turn so the round is not left stuck.
+            game_logic._release_active_question(state)
+            game_logic._release_unused_lightning_pool(state)
             state.lightning_team_id = None
-            if state.question_phase == "lightning_turn_complete":
+            state.lightning_correct = 0
+            state.lightning_total = 0
+            state.lightning_points_earned = 0
+            if state.question_phase in ("active", "revealed", "lightning_turn_complete"):
+                state.current_question_id = None
                 state.question_phase = "idle"
+            state.timer_status = "stopped"
+            state.timer_duration = None
+            state.timer_started_at = None
+            state.timer_remaining_at_pause = None
     ScoreEvent.query.filter_by(team_id=team.id).update({"team_id": None})
     avatar_filename = team.avatar_filename
     db.session.delete(team)
@@ -369,10 +382,42 @@ def edit_round(game_id, round_id):
         flash(str(e), "error")
         return redirect(url_for("main.edit_round", game_id=game_id, round_id=round_id))
 
+    old_type = round_obj.type
     round_obj.name = name
     round_obj.type = rtype
     round_obj.timer_seconds = timer_seconds
     round_obj.lightning_turn_size = turn_size
+
+    if old_type == "lightning" and rtype != "lightning":
+        # Free questions tagged by earlier lightning turns so they are playable
+        # in the converted round.
+        for q in round_obj.questions:
+            q.used_in_lightning_turn = None
+        state = round_obj.game.state
+        if state and state.current_round_id == round_obj.id:
+            state.lightning_team_id = None
+            state.lightning_correct = 0
+            state.lightning_total = 0
+            state.lightning_points_earned = 0
+            if state.question_phase == "lightning_turn_complete":
+                state.question_phase = "idle"
+    elif old_type != "lightning" and rtype == "lightning":
+        # A normal question that is already on screen cannot be marked by the
+        # lightning controls, so clear it (an active question returns to pending).
+        state = round_obj.game.state
+        if (
+            state
+            and state.current_round_id == round_obj.id
+            and state.question_phase in ("active", "revealed")
+        ):
+            game_logic._release_active_question(state)
+            state.current_question_id = None
+            state.question_phase = "idle"
+            state.timer_status = "stopped"
+            state.timer_duration = None
+            state.timer_started_at = None
+            state.timer_remaining_at_pause = None
+
     db.session.commit()
     flash("Round updated.", "success")
     return redirect(url_for("main.game_setup", game_id=game_id))

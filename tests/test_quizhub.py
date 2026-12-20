@@ -121,6 +121,137 @@ class QuizHubTestCase(unittest.TestCase):
         self.assertIsNone(team.avatar_filename)
         self.assertFalse(os.path.exists(os.path.join(self.tmpdir.name, old_filename)))
 
+    def test_delete_game_removes_team_avatar(self):
+        game = self._create_game()
+        page = self.client.get(f"/games/{game.id}/setup").get_data(as_text=True)
+        token = self._csrf(page)
+        self.client.post(
+            f"/games/{game.id}/teams",
+            data={
+                "name": "Falcons",
+                "avatar_mode": "image",
+                "avatar": (io.BytesIO(b"fake-image"), "falcon.png"),
+                "csrf_token": token,
+            },
+            content_type="multipart/form-data",
+        )
+        team = Team.query.filter_by(game_id=game.id, name="Falcons").first()
+        avatar_path = os.path.join(self.tmpdir.name, team.avatar_filename)
+        self.assertTrue(os.path.exists(avatar_path))
+
+        self.client.post(f"/games/{game.id}/delete", data={"csrf_token": token})
+        self.assertFalse(os.path.exists(avatar_path))
+        self.assertIsNone(Game.query.get(game.id))
+
+    def test_deleting_lightning_team_releases_interrupted_turn(self):
+        game = self._create_game()
+        t1 = Team(game_id=game.id, name="T1", order=0)
+        t2 = Team(game_id=game.id, name="T2", order=1)
+        r1 = Round(game_id=game.id, name="L1", type="lightning", order=0)
+        db.session.add_all([t1, t2, r1])
+        db.session.flush()
+        q1 = Question(round_id=r1.id, text="Q1", answer="A1", points=10, order=0)
+        q2 = Question(round_id=r1.id, text="Q2", answer="A2", points=10, order=1)
+        q3 = Question(round_id=r1.id, text="Q3", answer="A3", points=10, order=2)
+        db.session.add_all([q1, q2, q3])
+        db.session.commit()
+
+        state = game_logic.get_or_create_state(game)
+        game_logic.start_lightning_turn(game, state, r1, t1, 3)
+        game_logic.lightning_mark(game, state, True)
+        self.assertEqual(q1.status, "resolved")
+        self.assertEqual(q2.status, "active")
+
+        token = self._csrf(self.client.get(f"/games/{game.id}/setup").get_data(as_text=True))
+        self.client.post(
+            f"/games/{game.id}/teams/{t1.id}/delete",
+            data={"csrf_token": token},
+        )
+        db.session.expire_all()
+        state = game_logic.get_or_create_state(game)
+        self.assertIsNone(state.lightning_team_id)
+        self.assertIsNone(state.current_question_id)
+        self.assertEqual(state.question_phase, "idle")
+        self.assertEqual(q1.status, "resolved")
+        self.assertEqual(q2.status, "pending")
+        self.assertEqual(q3.status, "pending")
+        self.assertIsNone(q2.used_in_lightning_turn)
+        self.assertIsNone(q3.used_in_lightning_turn)
+
+        # The remaining team can start a fresh turn with the released questions.
+        game_logic.start_lightning_turn(game, state, r1, db.session.get(Team, t2.id), 2)
+        self.assertEqual(state.question_phase, "active")
+
+    def test_round_type_changes_clear_lightning_state(self):
+        game = self._create_game()
+        t1 = Team(game_id=game.id, name="T1", order=0)
+        lightning_round = Round(game_id=game.id, name="L1", type="lightning", order=0)
+        normal_round = Round(game_id=game.id, name="N1", type="normal", order=1)
+        db.session.add_all([t1, lightning_round, normal_round])
+        db.session.flush()
+        lq1 = Question(round_id=lightning_round.id, text="LQ1", answer="A1", points=10, order=0)
+        lq2 = Question(round_id=lightning_round.id, text="LQ2", answer="A2", points=10, order=1)
+        nq1 = Question(round_id=normal_round.id, text="NQ1", answer="A3", points=10, order=0)
+        db.session.add_all([lq1, lq2, nq1])
+        db.session.commit()
+
+        state = game_logic.get_or_create_state(game)
+        game_logic.start_lightning_turn(game, state, lightning_round, t1, 2)
+        game_logic.lightning_mark(game, state, True)
+        token = self._csrf(self.client.get(f"/games/{game.id}/setup").get_data(as_text=True))
+        self.client.post(
+            f"/games/{game.id}/rounds/{lightning_round.id}/edit",
+            data={"name": "L1", "type": "normal", "csrf_token": token},
+        )
+        db.session.expire_all()
+        self.assertIsNone(lq2.used_in_lightning_turn)
+        self.assertEqual(lq2.status, "active")
+        state = game_logic.get_or_create_state(game)
+        self.assertIsNone(state.lightning_team_id)
+        # The question already on screen can now be resolved with normal controls.
+        game_logic.mark_correct(game, state, t1)
+        self.assertEqual(lq2.status, "resolved")
+        self.assertEqual(t1.score, 20)
+
+        # Converting back to lightning with an on-screen normal question resets it.
+        game_logic.start_question(game, state, nq1)
+        self.assertEqual(state.question_phase, "active")
+        self.client.post(
+            f"/games/{game.id}/rounds/{normal_round.id}/edit",
+            data={"name": "N1", "type": "lightning", "csrf_token": token},
+        )
+        db.session.expire_all()
+        state = game_logic.get_or_create_state(game)
+        self.assertIsNone(state.current_question_id)
+        self.assertEqual(state.question_phase, "idle")
+        self.assertEqual(nq1.status, "pending")
+
+    def test_socket_handlers_attached_to_new_app_instances(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        app2 = create_app(
+            {
+                "TESTING": True,
+                "SQLALCHEMY_DATABASE_URI": "sqlite:///:memory:",
+                "UPLOAD_FOLDER": tmpdir.name,
+            }
+        )
+        ctx2 = app2.app_context()
+        ctx2.push()
+        try:
+            game = Game(name="Second App", default_timer=30)
+            db.session.add(game)
+            db.session.commit()
+            sio = socketio.test_client(app2)
+            self.assertTrue(sio.is_connected())
+            sio.emit("select_round", {"game_id": game.id, "round_id": 9999})
+            errors = [m for m in sio.get_received() if m["name"] == "action_error"]
+            self.assertTrue(errors)
+            sio.disconnect()
+        finally:
+            db.session.remove()
+            ctx2.pop()
+
     def test_csv_import_handles_bad_encoding_and_extra_columns(self):
         game = self._create_game()
         with self.assertRaises(CsvImportError):

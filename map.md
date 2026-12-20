@@ -44,7 +44,7 @@ package.json                 tailwind build/watch scripts
 tailwind.config.js           design tokens, darkMode class, fonts, animations
 sample_quiz.csv              optional local example CSV (gitignored; `/games/<id>/sample.csv` serves an inline template)
 app/
-  __init__.py                create_app(): config, db/socketio init, create_all + lightweight schema migration, CSRF hook, blueprint/sockets
+  __init__.py                create_app(): config, imports sockets before init_app so handlers attach to every app instance, db/socketio init, create_all + lightweight schema migration, CSRF hook, blueprint
   extensions.py              shared db = SQLAlchemy(), socketio = SocketIO(threading mode)
   models.py                  Game, Team, Round, Question, ScoreEvent, GameState + constants
   routes.py                  HTTP blueprints: dashboard/setup/control/display + CRUD + replay
@@ -149,7 +149,7 @@ Blueprint: `main` (url prefix none). Module helpers:
 |---|---|---|---|
 | GET | `/` | `dashboard` | lists all games (desc by created_at), renders dashboard.html |
 | POST | `/games` | `create_game` | create game (name + default_timer, min 5), redirect to setup |
-| POST | `/games/<id>/delete` | `delete_game` | cascade-delete game |
+| POST | `/games/<id>/delete` | `delete_game` | cascade-delete game and delete its question media + team avatar files |
 | GET | `/games/<id>/edit` | `edit_game` | render edit form |
 | POST | `/games/<id>/edit` | `update_game` | save name + default_timer |
 
@@ -158,12 +158,12 @@ Blueprint: `main` (url prefix none). Module helpers:
 |---|---|---|---|
 | GET | `/games/<id>/setup` | `game_setup` | main setup page (teams, rounds, import) |
 | POST | `/games/<id>/teams` | `add_team` | add team (name + color, or uploaded display picture when `avatar_mode=image`) |
-| POST | `/games/<id>/teams/<team_id>/delete` | `delete_team` | also deletes uploaded avatar file |
+| POST | `/games/<id>/teams/<team_id>/delete` | `delete_team` | deletes uploaded avatar file; if it was the lightning-turn team, releases unplayed questions, clears lightning state/timer |
 | GET/POST | `/games/<id>/teams/<team_id>/edit` | `edit_team` | rename; switch between color dot and display picture; replacing/removing deletes old avatar file |
 | POST | `/games/<id>/rounds` | `add_round` | add round (validates type in ROUND_TYPES) |
 | POST | `/games/<id>/rounds/<round_id>/delete` | `delete_round` | |
 | POST | `/games/<id>/rounds/<round_id>/move` | `move_round` | `direction` = up/down, swaps `order` |
-| GET/POST | `/games/<id>/rounds/<round_id>/edit` | `edit_round` | name/type/timer/turn size |
+| GET/POST | `/games/<id>/rounds/<round_id>/edit` | `edit_round` | name/type/timer/turn size; type changes clear stale `used_in_lightning_turn` tags and lightning state (normal→lightning returns an on-screen active/revealed question to idle) |
 | POST | `/games/<id>/rounds/<round_id>/questions` | `add_question` | text, answer, points, choices a–d, optional image/audio upload |
 | POST | `/games/<id>/questions/<q_id>/delete` | `delete_question` | |
 | GET/POST | `/games/<id>/questions/<q_id>/edit` | `edit_question` | edit fields; `remove_image`/`remove_audio` checkboxes; replace-upload deletes old file |
@@ -252,7 +252,7 @@ Custom exception: `GameLogicError` (caught in sockets and re-emitted as
 ### Undo
 - `undo_last_action(game, state)` — finds newest unreversed ScoreEvent, marks
   `reversed=True`, subtracts points (clamped ≥0), restores the question to
-  `pending`, restores `current_turn_team_id` to the event's acting team, rewinds
+  `active`, restores `current_turn_team_id` to the event's acting team, rewinds
   lightning counters if it was a lightning mark, re-activates the question with
   a fresh timer. Returns the event or None.
 

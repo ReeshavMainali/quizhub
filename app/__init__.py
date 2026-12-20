@@ -69,10 +69,14 @@ def create_app(test_config=None):
         if not expected or not submitted or not hmac.compare_digest(expected, submitted):
             abort(400, description="Invalid or missing CSRF token.")
 
+    from . import models  # noqa: F401  (ensure models are registered before create_all)
+    # Import the event handlers before init_app so they are queued on the
+    # extension and replayed onto every Socket.IO server this factory creates.
+    # Registering them after init_app only attaches them to the first app.
+    from . import sockets  # noqa: F401
+
     db.init_app(app)
     socketio.init_app(app)
-
-    from . import models  # noqa: F401  (ensure models are registered before create_all)
 
     with app.app_context():
         db.create_all()
@@ -85,7 +89,5 @@ def create_app(test_config=None):
 
     from .routes import bp as routes_bp
     app.register_blueprint(routes_bp)
-
-    from . import sockets  # noqa: F401  (registers socketio event handlers)
 
     return app
